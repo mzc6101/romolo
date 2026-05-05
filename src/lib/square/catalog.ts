@@ -1,12 +1,12 @@
 import "server-only";
 import { squareClient, squareLocationId } from "./client";
 import {
+  mergeCannoliItems,
   serializeDiscount,
   serializeItem,
   serializeModifierList,
   serializePricingRule,
   serializeProductSet,
-  splitItemByFormFactor,
 } from "./serializers";
 import type {
   SnapshotDiscount,
@@ -15,22 +15,27 @@ import type {
   SnapshotProductSet,
 } from "./types";
 
-// Square models cannoli as one item ("Cannoli Online") with 7 variations
-// across Full Size / Mini Size / Kit form-factors. The frontend treats each
-// form-factor as its own item, so we split on ingest. Display names below
-// override the default "<form> <baseName>" label.
+// Square now models cannoli as three separate items so each filling type can
+// own its own modifier lists (Square modifier lists don't scope to specific
+// variations). The frontend re-merges Ice Cream + Ricotta back into one
+// composite "Cannoli" item with a filling-type picker — see mergeCannoliItems.
 //
-// The Square Cannoli category also contains other items (e.g. "Cannoli",
-// "Cannoli Kit (Per 6)", legacy size SKUs) that aren't part of the online
-// flow. Items in CANNOLI_CATEGORY_NAME are dropped unless they match
-// CANNOLI_ITEM_NAME exactly — i.e. the Cannoli category is opt-in.
+// The Square Cannoli category also contains legacy items ("Cannoli",
+// "Cannoli Kit (Per 6)", etc.) that aren't part of the online flow. Items in
+// CANNOLI_CATEGORY_NAME are dropped unless their name is in
+// CANNOLI_ALLOWED_NAMES — i.e. the Cannoli category is opt-in.
 const CANNOLI_CATEGORY_NAME = "Cannoli";
-const CANNOLI_ITEM_NAME = "Cannoli Online";
-const CANNOLI_FORM_NAMES: Record<string, string> = {
-  "Full Size": "Full Size Cannoli",
-  "Mini Size": "Mini Size Cannoli",
-  "Kit": "Cannoli Kit",
-};
+const CANNOLI_ICE_CREAM_NAME = "Cannoli Online - Ice Cream";
+const CANNOLI_RICOTTA_NAME = "Cannoli Online - Ricotta";
+const CANNOLI_KIT_NAME = "Cannoli Online - Kit";
+const CANNOLI_ALLOWED_NAMES = new Set<string>([
+  CANNOLI_ICE_CREAM_NAME,
+  CANNOLI_RICOTTA_NAME,
+  CANNOLI_KIT_NAME,
+]);
+const CANNOLI_COMPOSITE_NAME = "Cannoli";
+const CANNOLI_COMPOSITE_ID = "cannoli__composite";
+const CANNOLI_KIT_DISPLAY_NAME = "Cannoli Kit";
 
 export async function getCatalog(): Promise<{
   items: SnapshotItem[];
@@ -101,23 +106,24 @@ export async function getCatalog(): Promise<{
 
     if (
       categoryName === CANNOLI_CATEGORY_NAME &&
-      data.name !== CANNOLI_ITEM_NAME
+      !CANNOLI_ALLOWED_NAMES.has(data.name)
     ) {
       continue;
     }
 
-    const serialized = serializeItem(
-      raw,
-      categoryName,
-      allModifierLists,
-      stockByVariationId
+    items.push(
+      serializeItem(raw, categoryName, allModifierLists, stockByVariationId)
     );
-    if (serialized.name === CANNOLI_ITEM_NAME) {
-      items.push(...splitItemByFormFactor(serialized, CANNOLI_FORM_NAMES));
-    } else {
-      items.push(serialized);
-    }
   }
+
+  const mergedItems = mergeCannoliItems(items, {
+    iceCreamItemName: CANNOLI_ICE_CREAM_NAME,
+    ricottaItemName: CANNOLI_RICOTTA_NAME,
+    kitItemName: CANNOLI_KIT_NAME,
+    kitDisplayName: CANNOLI_KIT_DISPLAY_NAME,
+    compositeName: CANNOLI_COMPOSITE_NAME,
+    compositeId: CANNOLI_COMPOSITE_ID,
+  });
 
   const discounts = allObjects
     .filter((o) => o.type === "DISCOUNT")
@@ -129,5 +135,5 @@ export async function getCatalog(): Promise<{
     .filter((o) => o.type === "PRODUCT_SET")
     .map(serializeProductSet);
 
-  return { items, discounts, pricingRules, productSets };
+  return { items: mergedItems, discounts, pricingRules, productSets };
 }
