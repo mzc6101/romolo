@@ -873,6 +873,12 @@ function StepHeader({ title, subtitle }: { title: string; subtitle?: string }) {
 // 30 min lets staff queue up the order — anything tighter and a 2:13pm walk-in
 // could grab a 2:15pm slot before we know it exists.
 const PICKUP_LEAD_MINUTES = 30;
+const PICKUP_DAYS_PER_PAGE = 14;
+const PICKUP_DATE_RANGE_FORMAT = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
 
 // Returns the current date (YYYY-MM-DD) and minutes-since-midnight in the
 // shop's timezone. Built off the snapshot's IANA tz so the cutoff is correct
@@ -900,7 +906,23 @@ function nowInTimezone(timezone: string): { dateIso: string; minutes: number } {
 // ─────────── Step 1: When ───────────
 function StepWhen({ order, setOrder }: { order: Order; setOrder: (o: Order) => void }) {
   const { snapshot } = useOrder();
-  const today = new Date();
+  const now = nowInTimezone(snapshot.hours.timezone);
+  const today = new Date(`${now.dateIso}T00:00:00`);
+  const [datePage, setDatePage] = useState(() => {
+    // Date-only strings parse at UTC midnight, so daylight saving changes
+    // don't affect the number of calendar days between the two dates.
+    const daysAhead = (Date.parse(order.date) - Date.parse(now.dateIso)) / 86_400_000;
+    return daysAhead > 0 ? Math.floor(daysAhead / PICKUP_DAYS_PER_PAGE) : 0;
+  });
+  const days = Array.from({ length: PICKUP_DAYS_PER_PAGE }, (_, index) => {
+    const day = new Date(today);
+    day.setDate(today.getDate() + datePage * PICKUP_DAYS_PER_PAGE + index);
+    return day;
+  });
+  const dateRange = PICKUP_DATE_RANGE_FORMAT.formatRange(days[0], days[days.length - 1]);
+  const datePageButtonClass =
+    "min-h-11 rounded-sm border border-romolo-border px-3 text-xs font-semibold text-romolo-charcoal transition-colors enabled:hover:border-romolo-red enabled:hover:text-romolo-red disabled:opacity-40";
+
   // Local-date YYYY-MM-DD. toISOString() returns UTC, which shifts the date
   // for users west of UTC during evening hours and breaks the weekday on
   // round-trip through `new Date(date + "T00:00:00")` (Sun → stored as Mon).
@@ -910,17 +932,6 @@ function StepWhen({ order, setOrder }: { order: Order; setOrder: (o: Order) => v
     const day = String(d.getDate()).padStart(2, "0");
     return `${y}-${m}-${day}`;
   };
-  const days = useMemo(() => {
-    const arr: Date[] = [];
-    for (let i = 0; i < 14; i++) {
-      const d = new Date(today);
-      d.setDate(today.getDate() + i);
-      arr.push(d);
-    }
-    return arr;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const dayPeriods = (d: Date) =>
     snapshot.hours.byWeekday[d.getDay()] ?? [];
   const isClosed = (d: Date) => dayPeriods(d).length === 0;
@@ -949,7 +960,6 @@ function StepWhen({ order, setOrder }: { order: Order; setOrder: (o: Order) => v
     };
     // For today (in the shop's tz) skip slots at or before now + lead time.
     // Any other date sees every open-hours slot.
-    const now = nowInTimezone(snapshot.hours.timezone);
     const dIso = fmtDate(d);
     const cutoffMin = dIso === now.dateIso ? now.minutes + PICKUP_LEAD_MINUTES : -1;
     for (const p of periods) {
@@ -992,6 +1002,26 @@ function StepWhen({ order, setOrder }: { order: Order; setOrder: (o: Order) => v
       <h4 className="block text-[11px] tracking-[0.15em] uppercase text-romolo-warm-gray font-medium mb-3">
         Choose a day
       </h4>
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setDatePage((page) => Math.max(0, page - 1))}
+          disabled={datePage === 0}
+          className={datePageButtonClass}
+        >
+          Previous
+        </button>
+        <p aria-live="polite" className="text-center text-xs font-medium text-romolo-warm-gray sm:text-sm">
+          {dateRange}
+        </p>
+        <button
+          type="button"
+          onClick={() => setDatePage((page) => page + 1)}
+          className={datePageButtonClass}
+        >
+          Next
+        </button>
+      </div>
       <div
         className="grid gap-2 mb-7"
         style={{ gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))" }}
@@ -999,10 +1029,13 @@ function StepWhen({ order, setOrder }: { order: Order; setOrder: (o: Order) => v
         {days.map((d) => {
           const closed = isClosed(d);
           const sel = order.date === fmtDate(d);
+          const hours = closed ? "Closed" : dayHoursLabel(d);
           return (
             <button
               key={fmtDate(d)}
               disabled={closed}
+              aria-label={`${d.toLocaleDateString("en-US", { dateStyle: "full" })}, ${hours}`}
+              aria-pressed={sel}
               onClick={() =>
                 setOrder({ ...order, date: fmtDate(d), time: "", timeAvailable: true })
               }
@@ -1021,7 +1054,7 @@ function StepWhen({ order, setOrder }: { order: Order; setOrder: (o: Order) => v
                 {d.getDate()}
               </div>
               <div className="text-[10px] mt-1 opacity-70">
-                {closed ? "Closed" : dayHoursLabel(d)}
+                {hours}
               </div>
             </button>
           );
@@ -1031,7 +1064,7 @@ function StepWhen({ order, setOrder }: { order: Order; setOrder: (o: Order) => v
       {selectedDate && !isClosed(selectedDate) && (
         <>
           <h4 className="block text-[11px] tracking-[0.15em] uppercase text-romolo-warm-gray font-medium mb-3">
-            Pick up time
+            Pick up time · {selectedDate.toLocaleDateString("en-US", { dateStyle: "medium" })}
           </h4>
           {slots.length === 0 ? (
             <p className="text-sm text-romolo-warm-gray italic">
